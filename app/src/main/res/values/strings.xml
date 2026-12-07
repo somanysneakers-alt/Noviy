@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">МосБюджет</string>
+    <string name="nav_overview">Обзор</string>
+    <string name="nav_expenses">Траты</string>
+    <string name="nav_bonuses">Бонусы МСК</string>
+    <string name="add_expense">Добавить трату</string>
+    <string name="edit_expense">Редактировать трату</string>
+    <string name="delete_expense">Удалить</string>
+    <string name="save">Сохранить</string>
+    <string name="cancel">Отмена</string>
+    <string name="monthly_budget_title">Бюджет на месяц</string>
+    <string name="spent_this_month">Потрачено за месяц</string>
+    <string name="already_saved">Уже сэкономлено</string>
+    <string name="potential_savings">Можно сэкономить</string>
+    <string name="moscow_hero_desc">Панорама Москвы</string>
+</resources>
