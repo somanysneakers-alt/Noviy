@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,15 +17,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -41,28 +49,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.ai.AiAdvisorUiState
+import com.example.ai.AppCheckDiagnostics
+import com.example.ai.DiscoveredDiscount
+import com.example.util.FormatUtils
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiAdvisorSheet(
     aiState: AiAdvisorUiState,
+    savedDiscountKeys: Set<String>,
     onAskAi: (String?) -> Unit,
+    onSaveDiscount: (DiscoveredDiscount) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var question by remember { mutableStateOf("") }
+    val uriHandler = LocalUriHandler.current
 
     val quickPrompts = listOf(
-        "Разбор моих трат за месяц",
-        "Как сэкономить на транспорте в Москве?",
-        "Какие категории кешбэка выбрать?",
-        "Как использовать «Миллион призов»?"
+        "Все актуальные скидки в Москве",
+        "Топ кешбэк банков сейчас",
+        "Промокоды супермаркетов и маркетплейсов",
+        "Скидки на транспорт и «Миллион призов»",
+        "Акции в аптеках и кафе Москвы"
     )
 
     ModalBottomSheet(
@@ -81,19 +98,19 @@ fun AiAdvisorSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                    imageVector = Icons.Rounded.TravelExplore,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = "ИИ-советник по Москве (v${BuildConfig.VERSION_NAME})",
+                        text = "ИИ-поиск скидок (v${BuildConfig.VERSION_NAME})",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Персональные советы на базе ваших трат",
+                        text = "Ищет акции, кешбэк и промокоды в интернете под ваши траты",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -123,7 +140,7 @@ fun AiAdvisorSheet(
                 OutlinedTextField(
                     value = question,
                     onValueChange = { question = it },
-                    placeholder = { Text("Спросите про скидки и траты...") },
+                    placeholder = { Text("Магазин, банк или категория скидок...") },
                     singleLine = true,
                     modifier = Modifier
                         .weight(1f)
@@ -138,7 +155,7 @@ fun AiAdvisorSheet(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Спросить ИИ"
+                        contentDescription = "Найти скидки"
                     )
                 }
             }
@@ -155,7 +172,7 @@ fun AiAdvisorSheet(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = "Нажмите кнопку ниже, чтобы ИИ проанализировал ваши расходы за месяц и подсказал, какие карты, подписки и городские бонусы Москвы дадут максимальную выгоду.",
+                                text = "ИИ проанализирует ваши траты, поищет через Google актуальные акции, промокоды и кешбэк банков в Москве и предложит готовые карточки для сохранения в «Мои бонусы».",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -169,7 +186,7 @@ fun AiAdvisorSheet(
                             ) {
                                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Рассчитать персональный план экономии")
+                                Text("Найти все скидки и акции сейчас")
                             }
                         }
                     }
@@ -188,7 +205,7 @@ fun AiAdvisorSheet(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
                             Text(
-                                text = "Анализирую траты и московские акции...",
+                                text = "Ищу актуальные скидки, промокоды и кешбэк...",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
@@ -212,7 +229,7 @@ fun AiAdvisorSheet(
                 is AiAdvisorUiState.Success -> {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -222,6 +239,134 @@ fun AiAdvisorSheet(
                                 .padding(16.dp)
                                 .testTag("ai_success_text")
                         )
+                    }
+
+                    if (aiState.discounts.isNotEmpty()) {
+                        Text(
+                            text = "Найденные скидки (${aiState.discounts.size}) — добавьте к себе",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            aiState.discounts.forEach { discount ->
+                                val isSaved = discount.uniqueKey in savedDiscountKeys
+                                Card(
+                                    shape = MaterialTheme.shapes.medium,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = discount.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "${discount.partner} • ${discount.category.displayName}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer
+                                            ) {
+                                                val pctText = if (discount.discountPercent % 1.0 == 0.0) {
+                                                    discount.discountPercent.toInt().toString()
+                                                } else {
+                                                    String.format("%.1f", discount.discountPercent)
+                                                }
+                                                Text(
+                                                    text = "$pctText%",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                        if (discount.description.isNotBlank()) {
+                                            Text(
+                                                text = discount.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = discount.maxMonthlySavingRub?.let {
+                                                    "Лимит до ${FormatUtils.formatRub(it)}/мес"
+                                                } ?: "Без ограничения в месяц",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            FilledTonalButton(
+                                                onClick = { onSaveDiscount(discount) },
+                                                enabled = !isSaved,
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSaved) Icons.Rounded.Check else Icons.Rounded.Add,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(if (isSaved) "Добавлено" else "В мои бонусы")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (aiState.sources.isNotEmpty()) {
+                        Text(
+                            text = "Источники из поиска Google",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            aiState.sources.forEach { source ->
+                                AssistChip(
+                                    onClick = {
+                                        runCatching { uriHandler.openUri(source.url) }
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = source.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -257,7 +402,7 @@ fun AiAdvisorSheet(
                             var copied by remember(aiState.message) { mutableStateOf(false) }
                             var copiedToken by remember(aiState.message) { mutableStateOf(false) }
                             val debugToken = remember(aiState.message) {
-                                com.example.ai.AppCheckDiagnostics.readLocalDebugSecret()
+                                AppCheckDiagnostics.readLocalDebugSecret()
                             }
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),

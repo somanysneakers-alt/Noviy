@@ -126,6 +126,7 @@ fun MosBudgetApp(currentUser: FirebaseUser) {
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
+    val savedDiscountKeys by viewModel.savedAiDiscountKeys.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.syncError) {
@@ -304,7 +305,9 @@ fun MosBudgetApp(currentUser: FirebaseUser) {
     if (showAiSheet) {
         AiAdvisorSheet(
             aiState = aiState,
+            savedDiscountKeys = savedDiscountKeys,
             onAskAi = viewModel::askAiAdvisor,
+            onSaveDiscount = viewModel::saveDiscoveredDiscount,
             onDismiss = { showAiSheet = false }
         )
     }

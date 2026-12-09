@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.util.Log
 import com.example.model.BonusUiItem
+import com.example.model.ExpenseCategory
 import com.example.model.MonthlySummary
 import com.example.util.FormatUtils
 import com.google.firebase.Firebase
@@ -11,6 +12,7 @@ import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -21,11 +23,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import kotlin.coroutines.resume
 
 private const val TAG = "MoscowAiAdvisor"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 28_000L
+private const val FALLBACK_TIMEOUT_MS = 32_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -41,11 +44,32 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded",
 )
 
+data class DiscoveredDiscount(
+    val title: String,
+    val partner: String,
+    val category: ExpenseCategory,
+    val discountPercent: Double,
+    val maxMonthlySavingRub: Double?,
+    val description: String
+) {
+    val uniqueKey: String get() = "${title.trim().lowercase()}|${partner.trim().lowercase()}"
+}
+
+data class DiscountSourceLink(
+    val title: String,
+    val url: String,
+    val domain: String
+)
+
 sealed interface AiAdvisorUiState {
     data object Idle : AiAdvisorUiState
     data object Loading : AiAdvisorUiState
     data class Streaming(val text: String) : AiAdvisorUiState
-    data class Success(val text: String) : AiAdvisorUiState
+    data class Success(
+        val text: String,
+        val discounts: List<DiscoveredDiscount> = emptyList(),
+        val sources: List<DiscountSourceLink> = emptyList()
+    ) : AiAdvisorUiState
     data class Error(val message: String) : AiAdvisorUiState
 }
 
@@ -54,33 +78,53 @@ class MoscowAiAdvisor {
     private val systemPrompt = content {
         text(
             """
-            Ты — практичный финансовый советник по личным расходам и экономии в Москве.
-            Отвечай кратко, структурировано и по делу на русском языке (используй маркированные списки, без воды).
-            Учитывай московские программы: карта «Тройка», абонементы «Единый», СБП и биометрия в метро и МЦД,
-            «Активный гражданин» и «Миллион призов», Московская музейная неделя, Карта москвича,
-            программы сетей (ВкусВилл, Х5 Клуб / Пакет, СберПрайм, Яндекс Плюс, Ozon/WB кошельки) и банковский кешбэк.
-            Опирайся на фактические цифры пользователя, переданные в запросе. Не придумывай несуществующие траты.
+            Ты — ИИ-поисковик скидок и финансовый советник по личным расходам и экономии в Москве и РФ.
+            Всегда используй доступный поиск Google (Google Search), чтобы находить актуальные скидки,
+            акции, повышенный кешбэк банков, промокоды, подписки и программы лояльности:
+            — транспорт Москвы («Тройка», СБП/биометрия в метро и МЦД, Яндекс Go/Плюс, каршеринг),
+            — супермаркеты и доставка (ВкусВилл, Пятёрочка/Перекрёсток Х5 Клуб и Пакет, Самокат, Купер, Лента, Магнит, Ашан),
+            — банки и кешбэк (Т-Банк, Альфа-Банк, Сбер/СберПрайм, ВТБ, Яндекс Пэй, Ozon Банк),
+            — маркетплейсы (Ozon, Wildberries, Яндекс Маркет), аптеки (Горздрав, Столички, 36,6, ЕАптека),
+            — кафе/кофейни, развлечения/музеи и городские программы («Миллион призов», Активный гражданин, Карта москвича).
+
+            Правила ответа:
+            1. Отвечай кратко, структурировано и по делу на русском языке (маркированные списки с процентами, лимитами и условиями).
+            2. Предлагай и ищи ВСЕ подходящие скидки (и те, что подходят под траты пользователя, и новые выгодные акции, которых у него ещё нет).
+            3. В самом конце ответа ОБЯЗАТЕЛЬНО добавь блок для импорта в приложение в точном формате:
+               <discounts>[{"title":"...","partner":"...","category":"GROCERIES","discountPercent":10,"maxMonthlySavingRub":2000,"description":"..."}]</discounts>
+               где category — строго одно из: TRANSPORT, GROCERIES, CAFES, PHARMACY, ENTERTAINMENT, UTILITIES, SHOPPING, OTHER;
+               discountPercent — число от 0.5 до 90; maxMonthlySavingRub — число или null; предложи 4–8 конкретных скидок.
             """.trimIndent()
         )
     }
 
-    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+    private fun createModel(
+        modelName: String,
+        level: ThinkingLevel,
+        enableGoogleSearch: Boolean
+    ): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = level
                 }
+                maxOutputTokens = 4096
             },
+            tools = if (enableGoogleSearch) listOf(Tool.googleSearch()) else null,
             systemInstruction = systemPrompt
         )
 
-    private val primaryModel by lazy {
-        createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
+    private val primarySearchModel by lazy {
+        createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW, enableGoogleSearch = true)
     }
 
-    private val fallbackModel by lazy {
-        createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
+    private val fallbackSearchModel by lazy {
+        createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL, enableGoogleSearch = true)
+    }
+
+    private val fallbackNoSearchModel by lazy {
+        createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL, enableGoogleSearch = false)
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -98,23 +142,44 @@ class MoscowAiAdvisor {
         return false
     }
 
+    private fun isSearchToolUnsupported(e: Exception): Boolean {
+        if (e !is ServerException) return false
+        val msg = e.message.orEmpty().lowercase()
+        if ("app check" in msg || Regex("\\b(?:401|403)\\b").containsMatchIn(msg)) return false
+        return Regex("\\b400\\b").containsMatchIn(msg) &&
+            ("google_search" in msg || "googlesearch" in msg || "search" in msg || "tool" in msg || "grounding" in msg)
+    }
+
     private suspend fun <T> runWithFallback(
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primarySearchModel) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "Primary search model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
+            if (!isTransientAiFailure(e) && !isSearchToolUnsupported(e)) {
                 throw e
             }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            if (isSearchToolUnsupported(e)) {
+                Log.w(TAG, "Google Search tool unsupported on primary model; falling back to plain model", e)
+                return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackNoSearchModel) }
+            }
+            Log.w(TAG, "Primary search model hit transient error; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return try {
+            withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackSearchModel) }
+        } catch (e: Exception) {
+            if (isSearchToolUnsupported(e)) {
+                Log.w(TAG, "Google Search tool unsupported on fallback model; retrying without search tool", e)
+                withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackNoSearchModel) }
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun streamSavingsAdvice(
@@ -125,20 +190,51 @@ class MoscowAiAdvisor {
     ) {
         val prompt = buildPrompt(summary, bonusItems, userQuestion)
         try {
-            val fullText = runWithFallback { model ->
+            val result = runWithFallback { model ->
                 onStateChange(AiAdvisorUiState.Loading)
                 val accumulated = StringBuilder()
+                val sourceMap = LinkedHashMap<String, DiscountSourceLink>()
                 model.generateContentStream(prompt).collect { chunk ->
+                    chunk.candidates.firstOrNull()?.groundingMetadata?.groundingChunks?.forEach { gChunk ->
+                        val web = gChunk.web
+                        val rawUrl = web?.uri?.trim().orEmpty()
+                        if ((rawUrl.startsWith("https://") || rawUrl.startsWith("http://")) &&
+                            !sourceMap.containsKey(rawUrl)
+                        ) {
+                            sourceMap[rawUrl] = DiscountSourceLink(
+                                title = web?.title?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: web?.domain?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: "Источник",
+                                url = rawUrl,
+                                domain = web?.domain?.trim().orEmpty()
+                            )
+                        }
+                    }
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         accumulated.append(delta)
-                        onStateChange(AiAdvisorUiState.Streaming(accumulated.toString()))
+                        val visible = stripDiscountsBlockForStreaming(accumulated.toString())
+                        if (visible.isNotBlank()) {
+                            onStateChange(AiAdvisorUiState.Streaming(visible))
+                        }
                     }
                 }
-                accumulated.toString()
+                accumulated.toString() to sourceMap.values.take(8).toList()
             }
-            if (fullText.isNotBlank()) {
-                onStateChange(AiAdvisorUiState.Success(fullText))
+
+            val rawFullText = result.first
+            val sources = result.second
+            val parsedDiscounts = parseDiscoveredDiscounts(rawFullText)
+            val cleanText = stripDiscountsBlockFinal(rawFullText)
+
+            if (cleanText.isNotBlank() || parsedDiscounts.isNotEmpty()) {
+                onStateChange(
+                    AiAdvisorUiState.Success(
+                        text = cleanText.ifBlank { "Найдены актуальные скидки и акции ниже:" },
+                        discounts = parsedDiscounts,
+                        sources = sources
+                    )
+                )
             } else {
                 onStateChange(AiAdvisorUiState.Error("ИИ вернул пустой ответ. Попробуйте ещё раз."))
             }
@@ -188,6 +284,79 @@ class MoscowAiAdvisor {
         }
     }
 
+    private fun stripDiscountsBlockForStreaming(raw: String): String {
+        val tagIndex = raw.indexOf("<discounts>", ignoreCase = true)
+        val withoutFullOrOpenTag = if (tagIndex >= 0) raw.substring(0, tagIndex) else raw
+        // Also hide partial opening tag like "<disc" at the very tail while streaming
+        val lastLt = withoutFullOrOpenTag.lastIndexOf('<')
+        val clean = if (lastLt >= 0 && "<discounts>".startsWith(withoutFullOrOpenTag.substring(lastLt), ignoreCase = true)) {
+            withoutFullOrOpenTag.substring(0, lastLt)
+        } else {
+            withoutFullOrOpenTag
+        }
+        return clean.trimEnd()
+    }
+
+    private fun stripDiscountsBlockFinal(raw: String): String {
+        val regex = Regex("<discounts>[\\s\\S]*?(?:</discounts>|$)", RegexOption.IGNORE_CASE)
+        return raw.replace(regex, "").trim()
+    }
+
+    private fun parseDiscoveredDiscounts(raw: String): List<DiscoveredDiscount> {
+        val match = Regex("<discounts>([\\s\\S]*?)</discounts>", RegexOption.IGNORE_CASE).find(raw)
+            ?: return emptyList()
+        var jsonPayload = match.groupValues[1].trim()
+        if (jsonPayload.startsWith("```")) {
+            jsonPayload = jsonPayload
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+        }
+        val arrayStart = jsonPayload.indexOf('[')
+        val arrayEnd = jsonPayload.lastIndexOf(']')
+        if (arrayStart < 0 || arrayEnd <= arrayStart) return emptyList()
+        val arrayText = jsonPayload.substring(arrayStart, arrayEnd + 1)
+
+        return try {
+            val arr = JSONArray(arrayText)
+            val list = mutableListOf<DiscoveredDiscount>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val title = obj.optString("title", "").trim().take(120)
+                if (title.isEmpty()) continue
+                val partner = obj.optString("partner", "").trim().take(120)
+                val catName = obj.optString("category", ExpenseCategory.OTHER.name).trim().uppercase()
+                val category = ExpenseCategory.fromName(catName)
+                val percent = obj.optDouble("discountPercent", 5.0)
+                    .takeIf { !it.isNaN() && !it.isInfinite() }
+                    ?.coerceIn(0.5, 90.0) ?: 5.0
+                val maxSaving = if (obj.isNull("maxMonthlySavingRub")) {
+                    null
+                } else {
+                    obj.optDouble("maxMonthlySavingRub", -1.0)
+                        .takeIf { !it.isNaN() && !it.isInfinite() && it > 0.0 }
+                        ?.coerceAtMost(10_000_000.0)
+                }
+                val description = obj.optString("description", "").trim().take(400)
+                list.add(
+                    DiscoveredDiscount(
+                        title = title,
+                        partner = partner.ifBlank { "Выгодное предложение" },
+                        category = category,
+                        discountPercent = percent,
+                        maxMonthlySavingRub = maxSaving,
+                        description = description
+                    )
+                )
+            }
+            list.distinctBy { it.uniqueKey }.take(10)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not parse <discounts> JSON block", e)
+            emptyList()
+        }
+    }
+
     private suspend fun probeAppCheckStatus(): String =
         suspendCancellableCoroutine { cont ->
             try {
@@ -229,20 +398,20 @@ class MoscowAiAdvisor {
             .ifBlank { "нет активных программ" }
 
         val question = userQuestion?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "Проанализируй мои траты за месяц в Москве и дай 3–5 конкретных рекомендаций, как сэкономить больше с помощью московских скидок, бонусов, «Тройки», городских баллов и банковского кешбэка."
+            ?: "Найди через поиск и предложи ВСЕ актуальные скидки, акции, кешбэк-категории банков, промокоды супермаркетов, маркетплейсов, транспорта, кафе, аптек и городских программ в Москве на $monthTitle. Отметь лучшие варианты под мои траты и новые выгодные акции, которых у меня ещё нет."
 
         return """
-            Месяц: $monthTitle
+            Текущий месяц: $monthTitle
             Лимит бюджета: ${FormatUtils.formatRub(summary.budgetLimit)}
             Потрачено: ${FormatUtils.formatRub(summary.totalSpent)}
             Уже сэкономлено: ${FormatUtils.formatRub(summary.totalAlreadySaved)}
             Потенциал доп. экономии по активным бонусам: ${FormatUtils.formatRub(summary.potentialAdditionalSaving)}
-            Включённые программы Москвы: $activeBonuses
+            Уже подключённые программы пользователя: $activeBonuses
 
-            Разбивка по категориям:
+            Разбивка трат по категориям:
             $categoriesBlock
 
-            Запрос пользователя: $question
+            Задача пользователя: $question
         """.trimIndent()
     }
 }

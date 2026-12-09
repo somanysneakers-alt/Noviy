@@ -222,7 +222,7 @@ fun MoscowBonusesScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Подобрать оптимальные бонусы с Gemini")
+                            Text("Найти все скидки и акции с ИИ")
                         }
                     }
                 }

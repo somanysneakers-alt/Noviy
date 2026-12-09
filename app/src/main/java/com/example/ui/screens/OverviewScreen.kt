@@ -357,12 +357,12 @@ fun OverviewScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "ИИ-советник по экономии в Москве",
+                                text = "ИИ-поиск скидок и кешбэка",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Спросите Gemini, как вернуть больше рублей",
+                                text = "Поиск актуальных акций и промокодов под ваши траты",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

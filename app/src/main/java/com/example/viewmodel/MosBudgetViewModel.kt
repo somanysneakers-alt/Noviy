@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiAdvisorUiState
+import com.example.ai.DiscoveredDiscount
 import com.example.ai.MoscowAiAdvisor
 import com.example.data.repository.MosBudgetRepository
 import com.example.domain.SavingsCalculator
@@ -83,6 +84,8 @@ class MosBudgetViewModel(
     private val aiAdvisor = MoscowAiAdvisor()
     private val _aiState = MutableStateFlow<AiAdvisorUiState>(AiAdvisorUiState.Idle)
     val aiState: StateFlow<AiAdvisorUiState> = _aiState.asStateFlow()
+    private val _savedAiDiscountKeys = MutableStateFlow<Set<String>>(emptySet())
+    val savedAiDiscountKeys: StateFlow<Set<String>> = _savedAiDiscountKeys.asStateFlow()
     private var aiJob: Job? = null
 
     init {
@@ -374,6 +377,25 @@ class MosBudgetViewModel(
                 userQuestion = question,
                 onStateChange = { newState -> _aiState.value = newState }
             )
+        }
+    }
+
+    fun saveDiscoveredDiscount(discount: DiscoveredDiscount) {
+        if (discount.uniqueKey in _savedAiDiscountKeys.value) return
+        viewModelScope.launch {
+            repository.addCustomBonus(
+                userId = currentUserId,
+                title = discount.title,
+                partner = discount.partner,
+                category = discount.category,
+                discountPercent = discount.discountPercent,
+                maxMonthlySavingRub = discount.maxMonthlySavingRub,
+                description = discount.description
+            ).onSuccess {
+                _savedAiDiscountKeys.value = _savedAiDiscountKeys.value + discount.uniqueKey
+            }.onFailure { err ->
+                actionError.value = err.localizedMessage ?: "Не удалось сохранить найденную скидку."
+            }
         }
     }
 
