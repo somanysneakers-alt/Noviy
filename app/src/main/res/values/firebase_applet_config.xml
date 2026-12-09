@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-budgetsa-21e3cc4a-2ef5-48d8-a7bf-fbc254b11741</string>
     <string name="recaptcha_site_key" translatable="false">6Ld-2kEuAAAAADPzX41fX5g_xDg4zaJM7oRSyqMh</string>
 </resources>

@@ -1,26 +1,31 @@
 package com.example.viewmodel
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiAdvisorUiState
 import com.example.ai.MoscowAiAdvisor
-import com.example.data.local.ExpenseEntity
 import com.example.data.repository.MosBudgetRepository
 import com.example.domain.SavingsCalculator
 import com.example.model.BonusUiItem
 import com.example.model.ExpenseCategory
+import com.example.model.ExpenseEntity
 import com.example.model.MonthlySummary
 import com.example.model.MoscowBonusProgram
 import com.example.util.FormatUtils
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -30,9 +35,17 @@ enum class AppTab {
     BONUSES
 }
 
+private sealed interface StreamState<out T> {
+    data object Loading : StreamState<Nothing>
+    data class Success<T>(val data: T) : StreamState<T>
+    data class Error(val message: String) : StreamState<Nothing>
+}
+
 data class MosBudgetUiState(
     val selectedYearMonth: Int = FormatUtils.currentYearMonth(),
     val selectedTab: AppTab = AppTab.OVERVIEW,
+    val isLoading: Boolean = true,
+    val syncError: String? = null,
     val expenses: List<ExpenseEntity> = emptyList(),
     val filteredExpenses: List<ExpenseEntity> = emptyList(),
     val expenseCategoryFilter: ExpenseCategory? = null,
@@ -56,7 +69,8 @@ data class MosBudgetUiState(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MosBudgetViewModel(
-    private val repository: MosBudgetRepository
+    private val repository: MosBudgetRepository,
+    private val currentUserId: String
 ) : ViewModel() {
 
     private val selectedYearMonth = MutableStateFlow(FormatUtils.currentYearMonth())
@@ -64,6 +78,7 @@ class MosBudgetViewModel(
     private val expenseCategoryFilter = MutableStateFlow<ExpenseCategory?>(null)
     private val searchQuery = MutableStateFlow("")
     private val bonusCategoryFilter = MutableStateFlow<ExpenseCategory?>(null)
+    private val actionError = MutableStateFlow<String?>(null)
 
     private val aiAdvisor = MoscowAiAdvisor()
     private val _aiState = MutableStateFlow<AiAdvisorUiState>(AiAdvisorUiState.Idle)
@@ -72,19 +87,36 @@ class MosBudgetViewModel(
 
     init {
         viewModelScope.launch {
-            repository.ensureDefaultBonusesSeeded()
+            repository.ensureDefaultBonusesSeeded(currentUserId).onFailure { error ->
+                actionError.value = error.localizedMessage ?: "Не удалось инициализировать бонусы."
+            }
         }
     }
 
-    private val expensesFlow = selectedYearMonth.flatMapLatest { ym ->
-        repository.observeExpensesForMonth(ym)
-    }
+    private fun <T> Flow<T>.toStreamState(label: String): Flow<StreamState<T>> =
+        map<T, StreamState<T>> { StreamState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing $label", rootError)
+                emit(StreamState.Error(rootError.localizedMessage ?: "Ошибка загрузки данных"))
+            }
 
-    private val budgetFlow = selectedYearMonth.flatMapLatest { ym ->
-        repository.observeBudgetForMonth(ym)
-    }
+    private val expensesFlow: Flow<StreamState<List<ExpenseEntity>>> =
+        selectedYearMonth.flatMapLatest { ym ->
+            repository.observeExpensesForMonth(currentUserId, ym).toStreamState("expenses")
+        }
 
-    private val bonusesFlow = repository.observeBonusesWithState()
+    private val budgetFlow: Flow<StreamState<Double>> =
+        selectedYearMonth.flatMapLatest { ym ->
+            repository.observeBudgetForMonth(currentUserId, ym).toStreamState("budget")
+        }
+
+    private val bonusesFlow: Flow<StreamState<List<Pair<MoscowBonusProgram, Boolean>>>> =
+        repository.observeBonusesWithState(currentUserId).toStreamState("bonuses")
 
     val uiState: StateFlow<MosBudgetUiState> = combine(
         selectedYearMonth,
@@ -94,18 +126,36 @@ class MosBudgetViewModel(
         bonusesFlow,
         expenseCategoryFilter,
         searchQuery,
-        bonusCategoryFilter
+        bonusCategoryFilter,
+        actionError
     ) { values ->
         val ym = values[0] as Int
         val tab = values[1] as AppTab
         @Suppress("UNCHECKED_CAST")
-        val expenses = values[2] as List<ExpenseEntity>
-        val budget = values[3] as Double
+        val expensesState = values[2] as StreamState<List<ExpenseEntity>>
         @Suppress("UNCHECKED_CAST")
-        val bonusesWithState = values[4] as List<Pair<MoscowBonusProgram, Boolean>>
+        val budgetState = values[3] as StreamState<Double>
+        @Suppress("UNCHECKED_CAST")
+        val bonusesState = values[4] as StreamState<List<Pair<MoscowBonusProgram, Boolean>>>
         val expCatFilter = values[5] as ExpenseCategory?
         val query = values[6] as String
         val bonusCatFilter = values[7] as ExpenseCategory?
+        val latestActionError = values[8] as String?
+
+        val expenses = (expensesState as? StreamState.Success)?.data ?: emptyList()
+        val budget = (budgetState as? StreamState.Success)?.data
+            ?: MosBudgetRepository.DEFAULT_MONTHLY_BUDGET_RUB
+        val bonusesWithState = (bonusesState as? StreamState.Success)?.data ?: emptyList()
+
+        val streamError = listOfNotNull(
+            (expensesState as? StreamState.Error)?.message,
+            (budgetState as? StreamState.Error)?.message,
+            (bonusesState as? StreamState.Error)?.message
+        ).firstOrNull()
+
+        val isLoading = expensesState is StreamState.Loading ||
+            budgetState is StreamState.Loading ||
+            bonusesState is StreamState.Loading
 
         val filtered = expenses.filter { expense ->
             val catOk = expCatFilter == null || expense.categoryName == expCatFilter.name
@@ -132,6 +182,8 @@ class MosBudgetViewModel(
         MosBudgetUiState(
             selectedYearMonth = ym,
             selectedTab = tab,
+            isLoading = isLoading,
+            syncError = latestActionError ?: streamError,
             expenses = expenses,
             filteredExpenses = filtered,
             expenseCategoryFilter = expCatFilter,
@@ -143,9 +195,13 @@ class MosBudgetViewModel(
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
         initialValue = MosBudgetUiState()
     )
+
+    fun clearSyncError() {
+        actionError.value = null
+    }
 
     fun selectTab(tab: AppTab) {
         selectedTab.value = tab
@@ -168,7 +224,7 @@ class MosBudgetViewModel(
     }
 
     fun saveExpense(
-        editingId: Long?,
+        editingId: String?,
         title: String,
         amount: Double,
         category: ExpenseCategory,
@@ -188,36 +244,37 @@ class MosBudgetViewModel(
                 else -> 0.0
             }
 
-            if (editingId == null || editingId == 0L) {
+            val result = if (editingId.isNullOrBlank()) {
                 repository.addExpense(
-                    ExpenseEntity(
-                        title = title.trim(),
-                        amount = amount,
-                        categoryName = category.name,
-                        timestamp = timestamp,
-                        yearMonth = ym,
-                        appliedBonusId = appliedBonus?.id,
-                        appliedBonusTitle = appliedBonus?.title,
-                        savedAmount = computedSaved,
-                        note = note.trim()
-                    )
+                    userId = currentUserId,
+                    title = title,
+                    amount = amount,
+                    category = category,
+                    timestamp = timestamp,
+                    yearMonth = ym,
+                    appliedBonusId = appliedBonus?.id,
+                    appliedBonusTitle = appliedBonus?.title,
+                    savedAmount = computedSaved,
+                    note = note
                 )
             } else {
                 val existing = uiState.value.expenses.firstOrNull { it.id == editingId }
                 repository.updateExpense(
-                    ExpenseEntity(
-                        id = editingId,
-                        title = title.trim(),
-                        amount = amount,
-                        categoryName = category.name,
-                        timestamp = existing?.timestamp ?: timestamp,
-                        yearMonth = existing?.yearMonth ?: ym,
-                        appliedBonusId = appliedBonus?.id,
-                        appliedBonusTitle = appliedBonus?.title,
-                        savedAmount = computedSaved,
-                        note = note.trim()
-                    )
+                    userId = currentUserId,
+                    expenseId = editingId,
+                    title = title,
+                    amount = amount,
+                    category = category,
+                    timestamp = existing?.timestamp ?: timestamp,
+                    yearMonth = existing?.yearMonth ?: ym,
+                    appliedBonusId = appliedBonus?.id,
+                    appliedBonusTitle = appliedBonus?.title,
+                    savedAmount = computedSaved,
+                    note = note
                 )
+            }
+            result.onFailure { err ->
+                actionError.value = err.localizedMessage ?: "Не удалось сохранить трату."
             }
         }
     }
@@ -233,24 +290,37 @@ class MosBudgetViewModel(
             )
             val best = rec.bestProgram ?: return@launch
             repository.updateExpense(
-                expense.copy(
-                    appliedBonusId = best.id,
-                    appliedBonusTitle = best.title,
-                    savedAmount = rec.estimatedSavingRub
-                )
-            )
+                userId = currentUserId,
+                expenseId = expense.id,
+                title = expense.title,
+                amount = expense.amount,
+                category = category,
+                timestamp = expense.timestamp,
+                yearMonth = expense.yearMonth,
+                appliedBonusId = best.id,
+                appliedBonusTitle = best.title,
+                savedAmount = rec.estimatedSavingRub,
+                note = expense.note
+            ).onFailure { err ->
+                actionError.value = err.localizedMessage ?: "Не удалось применить бонус."
+            }
         }
     }
 
-    fun deleteExpense(id: Long) {
+    fun deleteExpense(id: String) {
         viewModelScope.launch {
-            repository.deleteExpense(id)
+            repository.deleteExpense(currentUserId, id).onFailure { err ->
+                actionError.value = err.localizedMessage ?: "Не удалось удалить трату."
+            }
         }
     }
 
     fun toggleBonus(program: MoscowBonusProgram, enabled: Boolean) {
         viewModelScope.launch {
-            repository.toggleCatalogOrCustomBonus(program, enabled)
+            repository.toggleCatalogOrCustomBonus(currentUserId, program, enabled)
+                .onFailure { err ->
+                    actionError.value = err.localizedMessage ?: "Не удалось обновить статус бонуса."
+                }
         }
     }
 
@@ -264,25 +334,33 @@ class MosBudgetViewModel(
     ) {
         viewModelScope.launch {
             repository.addCustomBonus(
+                userId = currentUserId,
                 title = title,
                 partner = partner,
                 category = category,
                 discountPercent = discountPercent,
                 maxMonthlySavingRub = maxMonthlySavingRub,
                 description = description
-            )
+            ).onFailure { err ->
+                actionError.value = err.localizedMessage ?: "Не удалось добавить бонус."
+            }
         }
     }
 
     fun deleteCustomBonus(id: String) {
         viewModelScope.launch {
-            repository.deleteCustomBonus(id)
+            repository.deleteCustomBonus(currentUserId, id).onFailure { err ->
+                actionError.value = err.localizedMessage ?: "Не удалось удалить бонус."
+            }
         }
     }
 
     fun updateBudgetLimit(limitRub: Double) {
         viewModelScope.launch {
-            repository.updateMonthlyBudget(selectedYearMonth.value, limitRub)
+            repository.updateMonthlyBudget(currentUserId, selectedYearMonth.value, limitRub)
+                .onFailure { err ->
+                    actionError.value = err.localizedMessage ?: "Не удалось обновить бюджет."
+                }
         }
     }
 
@@ -298,16 +376,9 @@ class MosBudgetViewModel(
             )
         }
     }
-}
 
-class MosBudgetViewModelFactory(
-    private val repository: MosBudgetRepository
-) : ViewModelProvider.Factory {
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        if (modelClass.isAssignableFrom(MosBudgetViewModel::class.java)) {
-            @Suppress("UNCHECKED_CAST")
-            return MosBudgetViewModel(repository) as T
-        }
-        throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    private companion object {
+        const val TAG = "MosBudgetVM"
+        const val STOP_TIMEOUT_MILLIS = 5_000L
     }
 }

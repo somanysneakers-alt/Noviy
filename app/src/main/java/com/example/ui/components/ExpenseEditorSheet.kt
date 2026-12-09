@@ -47,9 +47,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.example.data.local.ExpenseEntity
 import com.example.domain.SavingsCalculator
 import com.example.model.ExpenseCategory
+import com.example.model.ExpenseEntity
 import com.example.model.MoscowBonusProgram
 import com.example.util.FormatUtils
 
@@ -60,7 +60,7 @@ fun ExpenseEditorSheet(
     enabledPrograms: List<MoscowBonusProgram>,
     onDismiss: () -> Unit,
     onSave: (
-        editingId: Long?,
+        editingId: String?,
         title: String,
         amount: Double,
         category: ExpenseCategory,
@@ -68,7 +68,7 @@ fun ExpenseEditorSheet(
         customSavedAmount: Double?,
         note: String
     ) -> Unit,
-    onDelete: ((Long) -> Unit)? = null
+    onDelete: ((String) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedCategory by remember(editingExpense) {

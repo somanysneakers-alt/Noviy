@@ -34,9 +34,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.local.ExpenseEntity
 import com.example.domain.SavingsCalculator
 import com.example.model.ExpenseCategory
+import com.example.model.ExpenseEntity
 import com.example.ui.components.ExpenseItemCard
 import com.example.ui.components.MonthSelectorHeader
 import com.example.util.FormatUtils
@@ -51,7 +51,7 @@ fun ExpensesScreen(
     onSearchQueryChange: (String) -> Unit,
     onCategoryFilterChange: (ExpenseCategory?) -> Unit,
     onEditExpenseClick: (ExpenseEntity) -> Unit,
-    onDeleteExpenseClick: (Long) -> Unit,
+    onDeleteExpenseClick: (String) -> Unit,
     onApplyRecommendedBonus: (ExpenseEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {

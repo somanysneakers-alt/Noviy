@@ -1,0 +1,209 @@
+{
+  "entities": {
+    "Expense": {
+      "title": "Expense",
+      "description": "A user's monthly expense item with optional applied Moscow bonus and calculated savings.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Merchant or expense title."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Expense amount in Russian rubles."
+        },
+        "categoryName": {
+          "type": "string",
+          "enum": [
+            "TRANSPORT",
+            "GROCERIES",
+            "CAFES",
+            "PHARMACY",
+            "ENTERTAINMENT",
+            "UTILITIES",
+            "SHOPPING",
+            "OTHER"
+          ],
+          "description": "ExpenseCategory enum name."
+        },
+        "timestamp": {
+          "type": "integer",
+          "description": "Expense timestamp in epoch milliseconds."
+        },
+        "yearMonth": {
+          "type": "integer",
+          "description": "Month key in YYYYMM integer format (e.g. 202612)."
+        },
+        "appliedBonusId": {
+          "type": "string",
+          "description": "Optional applied Moscow bonus program ID."
+        },
+        "appliedBonusTitle": {
+          "type": "string",
+          "description": "Optional applied Moscow bonus program title."
+        },
+        "savedAmount": {
+          "type": "number",
+          "description": "Already saved amount in Russian rubles."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional user note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation and updates."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "amount",
+        "categoryName",
+        "timestamp",
+        "yearMonth",
+        "savedAmount",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BonusState": {
+      "title": "BonusState",
+      "description": "User's enabled/disabled state for a catalog or custom Moscow bonus program.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the bonus program is currently active for the user."
+        },
+        "custom": {
+          "type": "boolean",
+          "description": "True if user-defined custom bonus, false if built-in catalog program."
+        },
+        "title": {
+          "type": "string",
+          "description": "Bonus program title (used for custom bonuses)."
+        },
+        "partner": {
+          "type": "string",
+          "description": "Bank or merchant partner name."
+        },
+        "categoryName": {
+          "type": "string",
+          "description": "ExpenseCategory enum name or empty string for catalog references."
+        },
+        "discountPercent": {
+          "type": "number",
+          "description": "Discount or cashback percentage."
+        },
+        "maxMonthlySavingRub": {
+          "type": "number",
+          "description": "Optional monthly cap in rubles."
+        },
+        "monthlyFeeRub": {
+          "type": "number",
+          "description": "Monthly subscription fee in rubles."
+        },
+        "description": {
+          "type": "string",
+          "description": "Bonus conditions description."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation and updates."
+        }
+      },
+      "required": [
+        "userId",
+        "enabled",
+        "custom",
+        "title",
+        "partner",
+        "categoryName",
+        "discountPercent",
+        "monthlyFeeRub",
+        "description",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonthlyBudget": {
+      "title": "MonthlyBudget",
+      "description": "User's monthly spending limit in Russian rubles.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "yearMonth": {
+          "type": "integer",
+          "description": "Month key in YYYYMM integer format (e.g. 202612)."
+        },
+        "limitRub": {
+          "type": "number",
+          "description": "Monthly budget limit in Russian rubles."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation and updates."
+        }
+      },
+      "required": [
+        "userId",
+        "yearMonth",
+        "limitRub",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": {
+        "$ref": "#/entities/Expense"
+      },
+      "description": "User-scoped expenses with applied Moscow bonus details."
+    },
+    "/users/{userId}/bonus_states/{bonusId}": {
+      "schema": {
+        "$ref": "#/entities/BonusState"
+      },
+      "description": "User-scoped Moscow bonus toggles and custom user bonus programs."
+    },
+    "/users/{userId}/monthly_budgets/{budgetId}": {
+      "schema": {
+        "$ref": "#/entities/MonthlyBudget"
+      },
+      "description": "User-scoped monthly budget limits keyed by YYYYMM."
+    }
+  }
+}

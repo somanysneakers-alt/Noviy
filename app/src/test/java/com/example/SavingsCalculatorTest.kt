@@ -1,9 +1,9 @@
 package com.example
 
 import com.example.data.MoscowDiscountCatalog
-import com.example.data.local.ExpenseEntity
 import com.example.domain.SavingsCalculator
 import com.example.model.ExpenseCategory
+import com.example.model.ExpenseEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,7 +15,7 @@ class SavingsCalculatorTest {
         val bonuses = MoscowDiscountCatalog.programs.map { it to it.defaultEnabled }
         val expenses = listOf(
             ExpenseEntity(
-                id = 1,
+                id = "1",
                 title = "Метро (Тройка)",
                 amount = 2000.0,
                 categoryName = ExpenseCategory.TRANSPORT.name,
@@ -25,7 +25,7 @@ class SavingsCalculatorTest {
                 savedAmount = 0.0
             ),
             ExpenseEntity(
-                id = 2,
+                id = "2",
                 title = "ВкусВилл",
                 amount = 4000.0,
                 categoryName = ExpenseCategory.GROCERIES.name,

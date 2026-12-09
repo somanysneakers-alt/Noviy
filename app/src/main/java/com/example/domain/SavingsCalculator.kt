@@ -1,6 +1,6 @@
 package com.example.domain
 
-import com.example.data.local.ExpenseEntity
+import com.example.model.ExpenseEntity
 import com.example.model.BonusUiItem
 import com.example.model.CategorySummary
 import com.example.model.ExpenseCategory

@@ -1,0 +1,220 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidExpenseCategory(name) {
+      return name in [
+        'TRANSPORT',
+        'GROCERIES',
+        'CAFES',
+        'PHARMACY',
+        'ENTERTAINMENT',
+        'UTILITIES',
+        'SHOPPING',
+        'OTHER'
+      ];
+    }
+
+    function isValidExpense(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.amount is number &&
+             data.amount > 0 &&
+             data.amount <= 100000000 &&
+             data.categoryName is string &&
+             isValidExpenseCategory(data.categoryName) &&
+             data.timestamp is int &&
+             data.timestamp >= 0 &&
+             data.yearMonth is int &&
+             data.yearMonth >= 200001 &&
+             data.yearMonth <= 299912 &&
+             (!('appliedBonusId' in data) || (data.appliedBonusId is string && data.appliedBonusId.size() >= 1 && data.appliedBonusId.size() <= 100)) &&
+             (!('appliedBonusTitle' in data) || (data.appliedBonusTitle is string && data.appliedBonusTitle.size() >= 1 && data.appliedBonusTitle.size() <= 150)) &&
+             data.savedAmount is number &&
+             data.savedAmount >= 0 &&
+             data.savedAmount <= 100000000 &&
+             data.note is string &&
+             data.note.size() <= 300 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidBonusState(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.enabled is bool &&
+             data.custom is bool &&
+             data.title is string &&
+             data.title.size() <= 120 &&
+             data.partner is string &&
+             data.partner.size() <= 120 &&
+             data.categoryName is string &&
+             data.categoryName.size() <= 30 &&
+             (data.categoryName == '' || isValidExpenseCategory(data.categoryName)) &&
+             data.discountPercent is number &&
+             data.discountPercent >= 0 &&
+             data.discountPercent <= 100 &&
+             (!('maxMonthlySavingRub' in data) || (data.maxMonthlySavingRub is number && data.maxMonthlySavingRub >= 0 && data.maxMonthlySavingRub <= 10000000)) &&
+             data.monthlyFeeRub is number &&
+             data.monthlyFeeRub >= 0 &&
+             data.monthlyFeeRub <= 1000000 &&
+             data.description is string &&
+             data.description.size() <= 400 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidMonthlyBudget(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.yearMonth is int &&
+             data.yearMonth >= 200001 &&
+             data.yearMonth <= 299912 &&
+             data.limitRub is number &&
+             data.limitRub > 0 &&
+             data.limitRub <= 100000000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/expenses/{expenseId} {
+      allow get: if isOwner(userId) && isValidId(expenseId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(expenseId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'title', 'amount', 'categoryName',
+                         'timestamp', 'yearMonth', 'savedAmount', 'note',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'title', 'amount', 'categoryName',
+                         'timestamp', 'yearMonth', 'appliedBonusId',
+                         'appliedBonusTitle', 'savedAmount', 'note',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidExpense(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(expenseId) &&
+                       isValidExpense(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().keys().hasOnly([
+                         'userId', 'title', 'amount', 'categoryName',
+                         'timestamp', 'yearMonth', 'appliedBonusId',
+                         'appliedBonusTitle', 'savedAmount', 'note',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'amount', 'categoryName', 'timestamp',
+                         'yearMonth', 'appliedBonusId', 'appliedBonusTitle',
+                         'savedAmount', 'note', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(expenseId);
+    }
+
+    match /users/{userId}/bonus_states/{bonusId} {
+      allow get: if isOwner(userId) && isValidId(bonusId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(bonusId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'enabled', 'custom', 'title', 'partner',
+                         'categoryName', 'discountPercent', 'monthlyFeeRub',
+                         'description', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'enabled', 'custom', 'title', 'partner',
+                         'categoryName', 'discountPercent', 'maxMonthlySavingRub',
+                         'monthlyFeeRub', 'description', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidBonusState(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(bonusId) &&
+                       isValidBonusState(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().custom == existing().custom &&
+                       incoming().keys().hasOnly([
+                         'userId', 'enabled', 'custom', 'title', 'partner',
+                         'categoryName', 'discountPercent', 'maxMonthlySavingRub',
+                         'monthlyFeeRub', 'description', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'enabled', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(bonusId);
+    }
+
+    match /users/{userId}/monthly_budgets/{budgetId} {
+      allow get: if isOwner(userId) && isValidId(budgetId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(budgetId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'yearMonth', 'limitRub', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'yearMonth', 'limitRub', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidMonthlyBudget(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(budgetId) &&
+                       isValidMonthlyBudget(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().yearMonth == existing().yearMonth &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().keys().hasOnly([
+                         'userId', 'yearMonth', 'limitRub', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'limitRub', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(budgetId);
+    }
+  }
+}
