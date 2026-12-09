@@ -27,8 +27,6 @@ import org.json.JSONArray
 import kotlin.coroutines.resume
 
 private const val TAG = "MoscowAiAdvisor"
-private const val PRIMARY_TIMEOUT_MS = 28_000L
-private const val FALLBACK_TIMEOUT_MS = 32_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -68,19 +66,30 @@ sealed interface AiAdvisorUiState {
     data class Success(
         val text: String,
         val discounts: List<DiscoveredDiscount> = emptyList(),
-        val sources: List<DiscountSourceLink> = emptyList()
+        val sources: List<DiscountSourceLink> = emptyList(),
+        val usedLiveSearch: Boolean = false
     ) : AiAdvisorUiState
     data class Error(val message: String) : AiAdvisorUiState
 }
 
+private data class ModelAttemptResult(
+    val rawText: String,
+    val sources: List<DiscountSourceLink>,
+    val usedLiveSearch: Boolean
+)
+
 class MoscowAiAdvisor {
 
-    private val systemPrompt = content {
+    private fun buildSystemPrompt(enableGoogleSearch: Boolean) = content {
+        val searchLine = if (enableGoogleSearch) {
+            "Всегда используй доступный поиск Google (Google Search), чтобы находить актуальные скидки, акции, повышенный кешбэк банков, промокоды, подписки и программы лояльности:"
+        } else {
+            "Подбери и предложи ВСЕ актуальные программы лояльности, категории повышенного кешбэка банков, подписки, городские бонусы и способы экономии (не выдумывай одноразовые промокоды, если не уверен в их сроке действия):"
+        }
         text(
             """
             Ты — ИИ-поисковик скидок и финансовый советник по личным расходам и экономии в Москве и РФ.
-            Всегда используй доступный поиск Google (Google Search), чтобы находить актуальные скидки,
-            акции, повышенный кешбэк банков, промокоды, подписки и программы лояльности:
+            $searchLine
             — транспорт Москвы («Тройка», СБП/биометрия в метро и МЦД, Яндекс Go/Плюс, каршеринг),
             — супермаркеты и доставка (ВкусВилл, Пятёрочка/Перекрёсток Х5 Клуб и Пакет, Самокат, Купер, Лента, Магнит, Ашан),
             — банки и кешбэк (Т-Банк, Альфа-Банк, Сбер/СберПрайм, ВТБ, Яндекс Пэй, Ozon Банк),
@@ -112,7 +121,7 @@ class MoscowAiAdvisor {
                 maxOutputTokens = 4096
             },
             tools = if (enableGoogleSearch) listOf(Tool.googleSearch()) else null,
-            systemInstruction = systemPrompt
+            systemInstruction = buildSystemPrompt(enableGoogleSearch)
         )
 
     private val primarySearchModel by lazy {
@@ -123,8 +132,27 @@ class MoscowAiAdvisor {
         createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL, enableGoogleSearch = true)
     }
 
+    private val primaryNoSearchModel by lazy {
+        createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW, enableGoogleSearch = false)
+    }
+
     private val fallbackNoSearchModel by lazy {
         createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL, enableGoogleSearch = false)
+    }
+
+    private fun isQuotaFailure(e: Exception): Boolean {
+        if (e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || Regex("\\b(?:401|403)\\b").containsMatchIn(msg)) return false
+            return Regex("\\b429\\b").containsMatchIn(msg) ||
+                "quota" in msg ||
+                "resource exhausted" in msg ||
+                "resource_exhausted" in msg ||
+                "rate limit" in msg ||
+                "too many requests" in msg
+        }
+        return false
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -150,32 +178,55 @@ class MoscowAiAdvisor {
             ("google_search" in msg || "googlesearch" in msg || "search" in msg || "tool" in msg || "grounding" in msg)
     }
 
-    private suspend fun <T> runWithFallback(
-        block: suspend (GenerativeModel) -> T
-    ): T {
+    private suspend fun runNoSearchFailover(
+        block: suspend (GenerativeModel, Boolean) -> ModelAttemptResult
+    ): ModelAttemptResult {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primarySearchModel) }
+            return withTimeout(22_000L) { block(primaryNoSearchModel, false) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary search model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "Primary non-search model timed out; falling back to flash-lite", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e) && !isSearchToolUnsupported(e)) {
-                throw e
+            if (!isTransientAiFailure(e)) throw e
+            Log.w(TAG, "Primary non-search model failed transiently; falling back to flash-lite", e)
+        }
+        return withTimeout(25_000L) { block(fallbackNoSearchModel, false) }
+    }
+
+    private suspend fun runWithFallback(
+        block: suspend (GenerativeModel, Boolean) -> ModelAttemptResult
+    ): ModelAttemptResult {
+        try {
+            return withTimeout(18_000L) { block(primarySearchModel, true) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary search model timed out after 18000ms; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isSearchToolUnsupported(e) || isQuotaFailure(e)) {
+                Log.w(TAG, "Google Search grounding unavailable or quota-limited; falling back to standard Gemini models", e)
+                return runNoSearchFailover(block)
             }
-            if (isSearchToolUnsupported(e)) {
-                Log.w(TAG, "Google Search tool unsupported on primary model; falling back to plain model", e)
-                return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackNoSearchModel) }
+            if (!isTransientAiFailure(e)) {
+                throw e
             }
             Log.w(TAG, "Primary search model hit transient error; falling back", e)
         }
+
         return try {
-            withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackSearchModel) }
+            withTimeout(20_000L) { block(fallbackSearchModel, true) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            if (isSearchToolUnsupported(e)) {
-                Log.w(TAG, "Google Search tool unsupported on fallback model; retrying without search tool", e)
-                withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackNoSearchModel) }
+            if (isSearchToolUnsupported(e) || isQuotaFailure(e)) {
+                Log.w(TAG, "Fallback search model unavailable/quota-limited; falling back to non-search flash-lite", e)
+                withTimeout(20_000L) { block(fallbackNoSearchModel, false) }
             } else {
                 throw e
             }
@@ -190,7 +241,7 @@ class MoscowAiAdvisor {
     ) {
         val prompt = buildPrompt(summary, bonusItems, userQuestion)
         try {
-            val result = runWithFallback { model ->
+            val result = runWithFallback { model, isLiveSearch ->
                 onStateChange(AiAdvisorUiState.Loading)
                 val accumulated = StringBuilder()
                 val sourceMap = LinkedHashMap<String, DiscountSourceLink>()
@@ -219,11 +270,15 @@ class MoscowAiAdvisor {
                         }
                     }
                 }
-                accumulated.toString() to sourceMap.values.take(8).toList()
+                ModelAttemptResult(
+                    rawText = accumulated.toString(),
+                    sources = sourceMap.values.take(8).toList(),
+                    usedLiveSearch = isLiveSearch
+                )
             }
 
-            val rawFullText = result.first
-            val sources = result.second
+            val rawFullText = result.rawText
+            val sources = result.sources
             val parsedDiscounts = parseDiscoveredDiscounts(rawFullText)
             val cleanText = stripDiscountsBlockFinal(rawFullText)
 
@@ -232,7 +287,8 @@ class MoscowAiAdvisor {
                     AiAdvisorUiState.Success(
                         text = cleanText.ifBlank { "Найдены актуальные скидки и акции ниже:" },
                         discounts = parsedDiscounts,
-                        sources = sources
+                        sources = sources,
+                        usedLiveSearch = result.usedLiveSearch
                     )
                 )
             } else {
@@ -257,6 +313,8 @@ class MoscowAiAdvisor {
                     "Сервис Gemini недоступен для текущего региона/IP (проверьте VPN)."
                 raw.contains("App Check", ignoreCase = true) || raw.contains("403") ->
                     "Ошибка доступа или App Check (HTTP 403)."
+                e is QuotaExceededException || raw.contains("quota", ignoreCase = true) || raw.contains("429") ->
+                    "Превышена бесплатная квота Gemini API в проекте Firebase. Подождите 1 минуту или проверьте лимиты и биллинг в Google AI Studio (https://ai.dev/rate-limit)."
                 else -> "Не удалось получить ответ от Gemini AI."
             }
             val appCheckProbe = probeAppCheckStatus()
@@ -275,8 +333,8 @@ class MoscowAiAdvisor {
                     append("\nFirstProbe: ")
                     append(first)
                 }
-                if (debugSecret != null) {
-                    append("\n\nDebug-токен этого телефона (вставьте в Firebase Console → App Check → Apps → ⋮ → Manage debug tokens):\n")
+                if (debugSecret != null && !appCheckProbe.startsWith("token_ok")) {
+                    append("\n\nDebug-токен этого телефона (вставьте в Firebase Console → App Check → Apps → ⋮ → Manage debug tokens, затем полностью перезапустите приложение):\n")
                     append(debugSecret)
                 }
             }

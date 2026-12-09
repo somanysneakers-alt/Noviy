@@ -367,6 +367,12 @@ fun AiAdvisorSheet(
                                 )
                             }
                         }
+                    } else if (!aiState.usedLiveSearch) {
+                        Text(
+                            text = "Подбор выполнен по встроенной базе ИИ (живой поиск Google в бесплатном тарифе проекта ограничен квотой).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
