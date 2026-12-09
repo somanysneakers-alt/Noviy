@@ -148,15 +148,28 @@ class MoscowAiAdvisor {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "AI advice generation failed", e)
-            val raw = e.localizedMessage.orEmpty()
-            val friendlyMessage = when {
+            val raw = listOfNotNull(e.localizedMessage, e.cause?.localizedMessage)
+                .distinct()
+                .joinToString(" | ")
+            val hint = when {
                 raw.contains("Default FirebaseApp is not initialized", ignoreCase = true) ->
-                    "Firebase не инициализирован в этой сборке APK: при сборке на GitHub отсутствовал файл app/google-services.json. Добавьте его в репозиторий (или в GitHub Secrets как GOOGLE_SERVICES_JSON) и пересоберите APK."
+                    "Firebase не инициализирован: отсутствует app/google-services.json."
+                raw.contains("location", ignoreCase = true) || raw.contains("region", ignoreCase = true) || raw.contains("country", ignoreCase = true) ->
+                    "Сервис Gemini недоступен для текущего региона/IP (проверьте VPN)."
                 raw.contains("App Check", ignoreCase = true) || raw.contains("403") ->
-                    "Сервер отклонил проверку App Check (HTTP 403). Убедитесь, что используется сборка с зарегистрированной подписью или отладочный токен."
-                else -> raw.ifBlank { "Не удалось получить совет от Gemini AI." }
+                    "Ошибка доступа или App Check (HTTP 403)."
+                else -> "Не удалось получить ответ от Gemini AI."
             }
-            onStateChange(AiAdvisorUiState.Error(friendlyMessage))
+            val details = buildString {
+                append(hint)
+                if (raw.isNotBlank()) {
+                    append("\n\nДетали: ")
+                    append(raw)
+                }
+                append("\nAppCheck: ")
+                append(AppCheckDiagnostics.status)
+            }
+            onStateChange(AiAdvisorUiState.Error(details))
         }
     }
 
