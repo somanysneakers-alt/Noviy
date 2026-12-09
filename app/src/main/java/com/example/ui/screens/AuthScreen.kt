@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Savings
@@ -31,8 +36,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,7 +63,11 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.attemptAutoSignIn
+import com.example.auth.getAppSigningSha1
+import com.example.auth.onGoogleIdPickerClicked
 import com.example.auth.onGoogleSignInClicked
+
+private const val EXPECTED_SHA1 = "1D:6F:51:92:D8:F6:95:0E:DF:2C:BB:D6:09:86:92:F2:23:52:28:16"
 
 @Composable
 fun AuthScreen(
@@ -66,6 +77,7 @@ fun AuthScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val runtimeSha1 = remember(context) { getAppSigningSha1(context) }
 
     var isCheckingSession by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
@@ -84,6 +96,16 @@ fun AuthScreen(
             },
             scope = scope
         )
+    }
+
+    fun formatDiagnosticError(prefix: String, reason: String?): String {
+        val shaMatchNote = if (runtimeSha1 == EXPECTED_SHA1) {
+            "SHA-1 подписи совпадает"
+        } else {
+            "SHA-1 сборки: $runtimeSha1 (ожидался $EXPECTED_SHA1)"
+        }
+        val detail = reason?.takeIf { it.isNotBlank() } ?: "без подробностей"
+        return "$prefix ($detail). $shaMatchNote. Проверьте, что в Firebase Console (Authentication → Sign-in method) включён провайдер Google и на телефоне выбран аккаунт Google."
     }
 
     Box(
@@ -204,21 +226,41 @@ fun AuthScreen(
                             color = MaterialTheme.colorScheme.tertiaryContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.tertiary
-                                )
-                                Text(
-                                    text = errorMessage.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary
+                                    )
+                                    Text(
+                                        text = errorMessage.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("auth_error", errorMessage.orEmpty()))
+                                        Toast.makeText(context, "Текст ошибки скопирован", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.align(Alignment.End)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Скопировать")
+                                }
                             }
                         }
                     }
@@ -236,11 +278,15 @@ fun AuthScreen(
                                 },
                                 onAuthError = { msg ->
                                     isSigningIn = false
-                                    errorMessage = msg
+                                    errorMessage = formatDiagnosticError("Ошибка входа", msg)
                                 },
                                 scope = scope,
-                                onAuthCancelled = {
+                                onAuthCancelled = { reason ->
                                     isSigningIn = false
+                                    errorMessage = formatDiagnosticError(
+                                        "Окно входа Google закрыто или отклонено",
+                                        reason
+                                    )
                                 }
                             )
                         },
@@ -265,6 +311,44 @@ fun AuthScreen(
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            errorMessage = null
+                            isSigningIn = true
+                            onGoogleIdPickerClicked(
+                                context = context,
+                                credentialManager = credentialManager,
+                                onAuthSuccess = {
+                                    isSigningIn = false
+                                    onAuthSuccess()
+                                },
+                                onAuthError = { msg ->
+                                    isSigningIn = false
+                                    errorMessage = formatDiagnosticError("Ошибка выбора аккаунта", msg)
+                                },
+                                scope = scope,
+                                onAuthCancelled = { reason ->
+                                    isSigningIn = false
+                                    errorMessage = formatDiagnosticError(
+                                        "Выбор аккаунта Google отменён или отклонён",
+                                        reason
+                                    )
+                                }
+                            )
+                        },
+                        enabled = !isSigningIn && !isCheckingSession,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("google_id_picker_button")
+                    ) {
+                        Text(
+                            text = "Выбрать аккаунт Google (альтернативно)",
+                            style = MaterialTheme.typography.labelLarge
+                        )
                     }
                 }
             }

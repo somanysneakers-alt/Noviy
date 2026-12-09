@@ -2,6 +2,9 @@ package com.example.auth
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 
 private const val TAG = "Auth"
 
@@ -35,6 +39,33 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     }
     addAuthStateListener(listener)
     awaitClose { removeAuthStateListener(listener) }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+fun getAppSigningSha1(context: Context): String {
+    return try {
+        val pm = context.packageManager
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            if (signingInfo == null) emptyArray()
+            else if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+            else signingInfo.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures ?: emptyArray()
+        }
+        val certBytes = signatures.firstOrNull()?.toByteArray() ?: return "неизвестно"
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { "%02X".format(it) }
+    } catch (e: Exception) {
+        "ошибка (${e.localizedMessage ?: "unknown"})"
+    }
 }
 
 fun attemptAutoSignIn(
@@ -54,6 +85,7 @@ fun attemptAutoSignIn(
         onUnauthenticated()
         return
     }
+    val activity = context.findActivity() ?: context
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
         .setServerClientId(clientId)
@@ -65,7 +97,7 @@ fun attemptAutoSignIn(
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
+            val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -85,7 +117,7 @@ fun onGoogleSignInClicked(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: (String?) -> Unit = {}
 ) {
     val clientId = try {
         context.getString(R.string.default_web_client_id)
@@ -93,9 +125,9 @@ fun onGoogleSignInClicked(
         onAuthError("Конфигурация Google Sign-In не найдена (default_web_client_id).")
         return
     }
-    val activity = context as? Activity
+    val activity = context.findActivity()
     if (activity == null) {
-        onAuthError("Не удалось запустить окно входа.")
+        onAuthError("Не удалось получить Activity для запуска окна входа.")
         return
     }
 
@@ -112,14 +144,65 @@ fun onGoogleSignInClicked(
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Неожиданный тип учётных данных.")
+                onAuthError("Неожиданный тип учётных данных: ${cred.type}")
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w(TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            onAuthCancelled(e.message)
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Не удалось выполнить вход через Google.")
+            val details = listOfNotNull(e::class.java.simpleName, e.localizedMessage).joinToString(": ")
+            onAuthError(details.ifBlank { "Не удалось выполнить вход через Google." })
+        }
+    }
+}
+
+fun onGoogleIdPickerClicked(
+    context: Context,
+    credentialManager: CredentialManager,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    scope: CoroutineScope,
+    onAuthCancelled: (String?) -> Unit = {}
+) {
+    val clientId = try {
+        context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        onAuthError("Конфигурация Google Sign-In не найдена (default_web_client_id).")
+        return
+    }
+    val activity = context.findActivity()
+    if (activity == null) {
+        onAuthError("Не удалось получить Activity для выбора аккаунта.")
+        return
+    }
+
+    val googleIdOption = GetGoogleIdOption.Builder()
+        .setFilterByAuthorizedAccounts(false)
+        .setServerClientId(clientId)
+        .setAutoSelectEnabled(false)
+        .build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(googleIdOption)
+        .build()
+
+    scope.launch {
+        try {
+            val cred = credentialManager.getCredential(activity, request).credential
+            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                onAuthSuccess()
+            } else {
+                onAuthError("Неожиданный тип учётных данных: ${cred.type}")
+            }
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(TAG, "Google ID picker cancelled or dismissed: ${e.message}", e)
+            onAuthCancelled(e.message)
+        } catch (e: Exception) {
+            Log.e(TAG, "Google ID picker failed", e)
+            val details = listOfNotNull(e::class.java.simpleName, e.localizedMessage).joinToString(": ")
+            onAuthError(details.ifBlank { "Не удалось выбрать аккаунт Google." })
         }
     }
 }
