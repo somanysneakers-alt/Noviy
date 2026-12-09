@@ -42,7 +42,7 @@ jobs:
             echo "::error::app/google-services.json is outdated (missing client_type 3 OAuth client). Update GOOGLE_SERVICES_JSON secret with the latest JSON."
             exit 1
           fi
-          if [ ! -f app/src/main/res/values/firebase_applet_config.xml ] || ! grep -q 'firestore_database_id' app/src/main/res/values/firebase_applet_config.xml; then
+          if [ ! -f app/src/main/res/values/firebase_applet_config.xml ] || ! grep -q 'firestore_database_id' app/src/main/res/values/firebase_applet_config.xml || ! grep -q '6Ld-2kEuAAAAADPzX41fX5g_xDg4zaJM7oRSyqMh' app/src/main/res/values/firebase_applet_config.xml; then
             echo "::warning::firebase_applet_config.xml was missing or outdated; writing latest config."
             mkdir -p app/src/main/res/values
             printf '%s\n' \

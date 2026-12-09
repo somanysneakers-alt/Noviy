@@ -20,6 +20,10 @@ object AppCheckDiagnostics {
     @Volatile
     var status: String = "not_initialized"
         internal set
+
+    @Volatile
+    var firstProbe: String? = null
+        internal set
 }
 
 fun configureAppCheck(context: Context, intent: Intent?) {
@@ -59,11 +63,26 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             if (resId != 0) {
                 val siteKey = context.getString(resId)
                 if (siteKey.isNotBlank()) {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                    val appCheck = FirebaseAppCheck.getInstance()
+                    appCheck.installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
                     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
                     AppCheckDiagnostics.status = "release_recaptcha_installed"
+                    appCheck.getAppCheckToken(false)
+                        .addOnSuccessListener { token ->
+                            AppCheckDiagnostics.firstProbe = "ok(len=${token.token.length})"
+                        }
+                        .addOnFailureListener { err ->
+                            val details = listOfNotNull(
+                                "${err.javaClass.simpleName}: ${err.message}",
+                                err.cause?.let { "${it.javaClass.simpleName}: ${it.message}" }
+                            ).joinToString(" -> ")
+                            Log.e(TAG, "Initial App Check token probe failed: $details", err)
+                            if (AppCheckDiagnostics.firstProbe == null) {
+                                AppCheckDiagnostics.firstProbe = details
+                            }
+                        }
                 } else {
                     Log.e(TAG, "recaptcha_site_key resource string is blank.")
                     AppCheckDiagnostics.status = "release_recaptcha_key_blank"

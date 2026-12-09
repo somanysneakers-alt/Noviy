@@ -174,6 +174,10 @@ class MoscowAiAdvisor {
                 append(AppCheckDiagnostics.status)
                 append(" | ")
                 append(appCheckProbe)
+                AppCheckDiagnostics.firstProbe?.let { first ->
+                    append("\nFirstProbe: ")
+                    append(first)
+                }
             }
             onStateChange(AiAdvisorUiState.Error(details))
         }
