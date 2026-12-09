@@ -29,10 +29,11 @@ jobs:
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           fi
           if [ ! -f app/google-services.json ]; then
-            echo "::warning::app/google-services.json is missing. Gemini AI requires app/google-services.json or GOOGLE_SERVICES_JSON secret."
+            echo "::error::app/google-services.json is missing. Add GOOGLE_SERVICES_JSON in GitHub Secrets."
+            exit 1
           fi
 
-      - name: Prepare debug keystore
+      - name: Prepare signing keystores
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -42,15 +43,22 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          cp debug.keystore /tmp/upload-key.jks
+          keytool -changealias -keystore /tmp/upload-key.jks \
+            -storepass android -alias androiddebugkey -destalias upload -keypass android
 
-      - name: Build Debug APK
+      - name: Build Release APK (App Check reCAPTCHA enabled)
+        env:
+          KEYSTORE_PATH: /tmp/upload-key.jks
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleRelease --no-daemon
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: MosBudget-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
