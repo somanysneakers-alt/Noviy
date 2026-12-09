@@ -164,6 +164,7 @@ class MoscowAiAdvisor {
                 else -> "Не удалось получить ответ от Gemini AI."
             }
             val appCheckProbe = probeAppCheckStatus()
+            val debugSecret = AppCheckDiagnostics.readLocalDebugSecret()
             val details = buildString {
                 append(hint)
                 if (raw.isNotBlank()) {
@@ -177,6 +178,10 @@ class MoscowAiAdvisor {
                 AppCheckDiagnostics.firstProbe?.let { first ->
                     append("\nFirstProbe: ")
                     append(first)
+                }
+                if (debugSecret != null) {
+                    append("\n\nDebug-токен этого телефона (вставьте в Firebase Console → App Check → Apps → ⋮ → Manage debug tokens):\n")
+                    append(debugSecret)
                 }
             }
             onStateChange(AiAdvisorUiState.Error(details))

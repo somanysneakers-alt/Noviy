@@ -255,9 +255,13 @@ fun AiAdvisorSheet(
                             )
                             val clipboardManager = LocalClipboardManager.current
                             var copied by remember(aiState.message) { mutableStateOf(false) }
-                            Row(
+                            var copiedToken by remember(aiState.message) { mutableStateOf(false) }
+                            val debugToken = remember(aiState.message) {
+                                com.example.ai.AppCheckDiagnostics.readLocalDebugSecret()
+                            }
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
                                     onClick = { onAskAi(question.ifBlank { null }) },
@@ -279,6 +283,23 @@ fun AiAdvisorSheet(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(if (copied) "Скопировано" else "Скопировать")
+                                }
+                                if (debugToken != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboardManager.setText(AnnotatedString(debugToken))
+                                            copiedToken = true
+                                        },
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (copiedToken) "Токен скопирован" else "Скопировать токен")
+                                    }
                                 }
                             }
                         }

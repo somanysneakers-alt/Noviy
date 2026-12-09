@@ -3,6 +3,15 @@ name: Build MosBudget APK
 on:
   push:
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'APK build variant (debug = App Check debug token, release = reCAPTCHA)'
+        required: false
+        default: 'debug'
+        type: choice
+        options:
+          - debug
+          - release
 
 jobs:
   build-apk:
@@ -96,27 +105,40 @@ jobs:
           keytool -changealias -keystore /tmp/upload-key.jks \
             -storepass android -alias androiddebugkey -destalias upload -keypass android
 
-      - name: Build Release APK (App Check reCAPTCHA enabled)
+      - name: Build APK
         env:
+          BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
           KEYSTORE_PATH: /tmp/upload-key.jks
           STORE_PASSWORD: android
           KEY_PASSWORD: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon
+          if [ "$BUILD_TYPE" = "release" ]; then
+            ./gradlew :app:assembleRelease --no-daemon
+          else
+            ./gradlew :app:assembleDebug --no-daemon
+          fi
 
       - name: Verify and uniquely name APK
+        env:
+          BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
         run: |
           VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
-          OUT_NAME="MosBudget-v${VERSION_NAME}-run${GITHUB_RUN_NUMBER}.apk"
-          OUT_PATH="app/build/outputs/apk/release/${OUT_NAME}"
-          cp app/build/outputs/apk/release/app-release.apk "${OUT_PATH}"
+          OUT_NAME="MosBudget-v${VERSION_NAME}-${BUILD_TYPE}-run${GITHUB_RUN_NUMBER}.apk"
+          if [ "$BUILD_TYPE" = "release" ]; then
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+            OUT_PATH="app/build/outputs/apk/release/${OUT_NAME}"
+          else
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+            OUT_PATH="app/build/outputs/apk/debug/${OUT_NAME}"
+          fi
+          cp "${SRC_APK}" "${OUT_PATH}"
           APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | head -n 1)
           if [ -n "$APKSIGNER" ]; then
             "$APKSIGNER" verify --print-certs "${OUT_PATH}"
           fi
           echo "APK_PATH=${OUT_PATH}" >> "$GITHUB_ENV"
-          echo "ARTIFACT_NAME=MosBudget-v${VERSION_NAME}-run${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=MosBudget-v${VERSION_NAME}-${BUILD_TYPE}-run${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

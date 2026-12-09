@@ -24,6 +24,20 @@ object AppCheckDiagnostics {
     @Volatile
     var firstProbe: String? = null
         internal set
+
+    fun readLocalDebugSecret(): String? {
+        if (!BuildConfig.DEBUG) return null
+        return try {
+            val app = FirebaseApp.getInstance()
+            val prefs = app.applicationContext.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX${app.persistenceKey}",
+                Context.MODE_PRIVATE
+            )
+            prefs.getString(DEBUG_SECRET_KEY, null)?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
 }
 
 fun configureAppCheck(context: Context, intent: Intent?) {
@@ -31,6 +45,8 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
+
+        val appCheck = FirebaseAppCheck.getInstance()
 
         if (BuildConfig.DEBUG) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
@@ -50,10 +66,11 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 AppCheckDiagnostics.status = "debug_no_intent_token"
             }
 
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+            appCheck.installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+            probeInitialAppCheckToken(appCheck)
         } else {
             val resId = context.resources.getIdentifier(
                 RECAPTCHA_SITE_KEY_RES,
@@ -63,26 +80,12 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             if (resId != 0) {
                 val siteKey = context.getString(resId)
                 if (siteKey.isNotBlank()) {
-                    val appCheck = FirebaseAppCheck.getInstance()
                     appCheck.installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
                     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
                     AppCheckDiagnostics.status = "release_recaptcha_installed"
-                    appCheck.getAppCheckToken(false)
-                        .addOnSuccessListener { token ->
-                            AppCheckDiagnostics.firstProbe = "ok(len=${token.token.length})"
-                        }
-                        .addOnFailureListener { err ->
-                            val details = listOfNotNull(
-                                "${err.javaClass.simpleName}: ${err.message}",
-                                err.cause?.let { "${it.javaClass.simpleName}: ${it.message}" }
-                            ).joinToString(" -> ")
-                            Log.e(TAG, "Initial App Check token probe failed: $details", err)
-                            if (AppCheckDiagnostics.firstProbe == null) {
-                                AppCheckDiagnostics.firstProbe = details
-                            }
-                        }
+                    probeInitialAppCheckToken(appCheck)
                 } else {
                     Log.e(TAG, "recaptcha_site_key resource string is blank.")
                     AppCheckDiagnostics.status = "release_recaptcha_key_blank"
@@ -96,4 +99,21 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
         AppCheckDiagnostics.status = "init_error: ${e.message}"
     }
+}
+
+private fun probeInitialAppCheckToken(appCheck: FirebaseAppCheck) {
+    appCheck.getAppCheckToken(false)
+        .addOnSuccessListener { token ->
+            AppCheckDiagnostics.firstProbe = "ok(len=${token.token.length})"
+        }
+        .addOnFailureListener { err ->
+            val details = listOfNotNull(
+                "${err.javaClass.simpleName}: ${err.message}",
+                err.cause?.let { "${it.javaClass.simpleName}: ${it.message}" }
+            ).joinToString(" -> ")
+            Log.e(TAG, "Initial App Check token probe failed: $details", err)
+            if (AppCheckDiagnostics.firstProbe == null) {
+                AppCheckDiagnostics.firstProbe = details
+            }
+        }
 }
