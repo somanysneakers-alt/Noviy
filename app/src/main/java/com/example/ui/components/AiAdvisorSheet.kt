@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.ai.AiAdvisorUiState
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -83,7 +84,7 @@ fun AiAdvisorSheet(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = "ИИ-советник по Москве",
+                        text = "ИИ-советник по Москве (v${BuildConfig.VERSION_NAME})",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )

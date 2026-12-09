@@ -14,11 +14,14 @@ import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.resume
 
 private const val TAG = "MoscowAiAdvisor"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -160,6 +163,7 @@ class MoscowAiAdvisor {
                     "Ошибка доступа или App Check (HTTP 403)."
                 else -> "Не удалось получить ответ от Gemini AI."
             }
+            val appCheckProbe = probeAppCheckStatus()
             val details = buildString {
                 append(hint)
                 if (raw.isNotBlank()) {
@@ -168,10 +172,33 @@ class MoscowAiAdvisor {
                 }
                 append("\nAppCheck: ")
                 append(AppCheckDiagnostics.status)
+                append(" | ")
+                append(appCheckProbe)
             }
             onStateChange(AiAdvisorUiState.Error(details))
         }
     }
+
+    private suspend fun probeAppCheckStatus(): String =
+        suspendCancellableCoroutine { cont ->
+            try {
+                FirebaseAppCheck.getInstance().getAppCheckToken(false)
+                    .addOnSuccessListener { token ->
+                        if (cont.isActive) {
+                            cont.resume("token_ok(len=${token.token.length})")
+                        }
+                    }
+                    .addOnFailureListener { err ->
+                        if (cont.isActive) {
+                            cont.resume("token_err(${err.javaClass.simpleName}: ${err.message})")
+                        }
+                    }
+            } catch (t: Throwable) {
+                if (cont.isActive) {
+                    cont.resume("probe_err(${t.message})")
+                }
+            }
+        }
 
     private fun buildPrompt(
         summary: MonthlySummary,
